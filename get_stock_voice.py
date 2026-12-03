@@ -9,12 +9,15 @@ joined into one 10-15 s reference and saved with the exact transcript.
 
 Source 2 (--design): a voice invented by Qwen3-TTS VoiceDesign from a text
 description (e.g. a female voice), saved as a reference so it stays identical.
+The reference text is generated in ONE pass (one voice), see design_voice.py.
 
   python3 get_stock_voice.py                         # -> voices/thorsten.wav + .txt
   python3 get_stock_voice.py --subset emotional --style amused --name thorsten_happy
   python3 get_stock_voice.py --subset hessisch --name thorsten_hessisch
   python3 get_stock_voice.py --list-styles
   python3 get_stock_voice.py --design "Deutsche Muttersprachlerin, Mitte 30, warme, klare Stimme, akzentfreies Hochdeutsch" --name sprecherin
+  python3 get_stock_voice.py --design "..." --name eule --candidates 4   # 4 NEW random voices each run
+  python3 get_stock_voice.py --design "..." --name eule --seed 48213    # recreate a voice (seed from .source.txt)
   then:  ./say --clone voices/thorsten.wav "Willkommen in der Welt der Synchrotrons!"
 
 Needs internet once, plus ffmpeg (installed by setup_gpu.sh). Python stdlib only.
@@ -139,21 +142,42 @@ def from_thorsten(a):
 
 
 def from_design(a):
-    say = HERE / "say"
-    if not say.exists():
-        sys.exit("[voice] ./say not found (needs the GPU setup)")
-    wav = VOICES / f"{a.name}.wav"
-    print(f"[voice] designing voice: {a.design}")
-    cmd = [str(say), "--design", a.design, DESIGN_TEXT, "-o", str(wav)]
-    if a.gpu is not None:
-        cmd += ["--gpu", a.gpu]
+    backend = next((b for b in ("fastqwen", "qwen") if (HERE / f".venv-{b}/bin/python").exists()), None)
+    if not backend:
+        sys.exit("[voice] no Qwen GPU venv found: run ./setup_gpu.sh fastqwen")
+    # no --seed: random start, so every run gives NEW voices (seeds are saved for reproduction)
+    seed = a.seed if a.seed is not None else random.randrange(1, 1_000_000)
+    n = max(1, a.candidates)
+    names = [a.name] if n == 1 else [f"{a.name}_{i + 1}" for i in range(n)]
+    outs = [VOICES / f"{nm}.wav" for nm in names]
+    print(f"[voice] designing {n} voice(s): {a.design}")
+    cmd = [str(HERE / f".venv-{backend}/bin/python"), str(HERE / "design_voice.py"),
+           "--backend", backend, "--design", a.design, "--text", DESIGN_TEXT,
+           "--seed", str(seed), "--gpu", a.gpu or "0", "--out", *map(str, outs)]
     if subprocess.run(cmd).returncode:
         sys.exit("[voice] VoiceDesign failed (first run downloads the 1.7B VoiceDesign model)")
-    (VOICES / f"{a.name}.txt").write_text(DESIGN_TEXT + "\n", encoding="utf-8")
-    (VOICES / f"{a.name}.source.txt").write_text(
-        f"Generated with Qwen3-TTS-12Hz-1.7B-VoiceDesign (Apache-2.0)\nDescription: {a.design}\n",
-        encoding="utf-8")
-    return wav
+    for i, nm in enumerate(names):
+        (VOICES / f"{nm}.txt").write_text(DESIGN_TEXT + "\n", encoding="utf-8")
+        (VOICES / f"{nm}.source.txt").write_text(
+            "Generated with Qwen3-TTS-12Hz-1.7B-VoiceDesign (Apache-2.0)\n"
+            f"Description: {a.design}\nSeed: {seed + i}\n", encoding="utf-8")
+    if n > 1:  # play all candidates so the user can choose
+        for nm, wav in zip(names, outs):
+            print(f"\n[voice] candidate {nm}  (seed {seed + names.index(nm)})")
+            play(wav)
+        print(f"\nTry one:  ./say --clone voices/{names[0]}.wav \"Huhu! Willkommen im Wald.\"")
+        print(f"Keep e.g. number 2 as '{a.name}' and delete the rest:")
+        print(f"  for x in wav txt source.txt; do mv voices/{a.name}_2.$x voices/{a.name}.$x; done; "
+              f"rm voices/{a.name}_[0-9]*")
+        sys.exit(0)
+    return outs[0]
+
+
+def play(wav):
+    for player in ("aplay", "paplay", "pw-play"):
+        if shutil.which(player):
+            subprocess.run([player, str(wav)], stderr=subprocess.DEVNULL)
+            return
 
 
 def list_styles():
@@ -170,9 +194,11 @@ def main():
     ap.add_argument("--subset", choices=SUBSETS, default="neutral")
     ap.add_argument("--style", help="only clips of this style (see --list-styles)")
     ap.add_argument("--seconds", type=float, default=11.0, help="target length (8-15 s is ideal)")
-    ap.add_argument("--seed", type=int, help="pick other clips (any number)")
+    ap.add_argument("--seed", type=int, help="Thorsten: pick other clips | --design: recreate a voice (seed from .source.txt)")
     ap.add_argument("--design", metavar="DESCRIPTION", help="invent a voice with Qwen VoiceDesign")
     ap.add_argument("--gpu", help="GPU for --design")
+    ap.add_argument("--candidates", type=int, default=1,
+                    help="--design: create N different voices to choose from")
     ap.add_argument("--list-styles", action="store_true")
     a = ap.parse_args()
 
@@ -185,11 +211,8 @@ def main():
     wav = from_design(a) if a.design else from_thorsten(a)
 
     print(f"\n[voice] saved {wav.relative_to(HERE)} + {a.name}.txt (transcript)")
-    for player in ("aplay", "paplay", "pw-play"):
-        if shutil.which(player):
-            print("[voice] playing it back ...")
-            subprocess.run([player, str(wav)], stderr=subprocess.DEVNULL)
-            break
+    print("[voice] playing it back ...")
+    play(wav)
     print(f'\nUse it:  ./say --clone voices/{a.name}.wav "Willkommen in der Welt der Synchrotrons!"')
     print(f"Server:  ./serve --clone voices/{a.name}.wav")
 

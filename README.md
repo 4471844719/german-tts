@@ -20,6 +20,7 @@ Internet is only needed for the install and the first model download. After that
 | `serve` / `tts_server.py` | REST server on port 8887, model stays loaded, MP3 as base64 (needs `tts_gpu.py`) |
 | `tts_client.py` | small test client for the server |
 | `get_stock_voice.py` | reference voice without a mic: Thorsten (CC0) or a voice designed by Qwen |
+| `design_voice.py` | helper for `--design` (runs in the GPU venv) |
 | `examples/synchrotron.txt` | benchmark text |
 | `voices/` | your reference voices (`.wav` + `.txt`), not tracked in git |
 | `tts.py` | Piper CPU engine |
@@ -117,7 +118,14 @@ A `voices/<name>.source.txt` file records the source and clip IDs, for citation 
 | `--subset hessisch` | Thorsten speaking Hessian dialect |
 | `--design "Deutsche Muttersprachlerin, Mitte 30, warme, klare Stimme, akzentfreies Hochdeutsch" --name sprecherin` | invents a voice (e.g. female) with Qwen VoiceDesign and saves it as a fixed reference |
 
-`--design` downloads the 1.7B VoiceDesign model on first use. Whether a designed voice sounds accent-free depends on the description, so try it and listen.
+`--design` downloads the 1.7B VoiceDesign model on first use. Every run invents a new voice, so create several and keep the best:
+```bash
+python3 get_stock_voice.py --name eule --candidates 4 --design \
+  "Ältere, weise Männerstimme, tief, warm und leicht rauchig, ruhig und bedächtig, wie ein Märchenerzähler, akzentfreies Hochdeutsch"
+```
+This creates `voices/eule_1` … `eule_4` and plays each one. Each run starts from a random seed, so you get **new** voices every time.
+The seed is shown and recorded in `.source.txt`. `--seed N` (without `--candidates`) recreates that voice; because of GPU computation, it may come out very slightly different.
+The reference text is generated **in one pass** (`design_voice.py`). If it were split into sentences, each sentence would get a different voice.
 
 ### Using both GPUs
 ```bash
@@ -264,6 +272,7 @@ sudo ln -s /PATH/TO/say /usr/local/bin/say
 | still fails, Python 3.14 | qwen-tts-hf officially supports Python 3.10–3.13. Create a venv on Python 3.12 with `uv`: `uv venv --python 3.12 .venv-fastqwen`, then `uv pip install --python .venv-fastqwen faster-qwen3-tts sounddevice soundfile numpy "transformers==5.15.1"` |
 | `CUDA False` during setup | NVIDIA driver missing or too old: `sudo ubuntu-drivers install`, then reboot |
 | American / English accent | preset voice in use. Use `--clone` with a German recording |
+| Voice/gender/volume changes between sentences of a designed reference | old `get_stock_voice.py` generated each sentence separately. Update it and add `design_voice.py` |
 | "n" or other sounds after every sentence | reference recording cut off, or `.txt` doesn't match. Run `./record_voice.sh` again |
 | `file not found` | check the path. Text files have to be created first, e.g. `nano synchrotron.txt` |
 | Warnings about flash-attn, Triton, `pad_token_id`, `torch_dtype` | harmless, ignore them |

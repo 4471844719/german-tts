@@ -205,6 +205,23 @@ def to_pcm16(audio) -> bytes:
     return (np.clip(a, -1.0, 1.0) * 32767).astype("<i2").tobytes()
 
 
+FADE_MS = 15  # ramp at a sentence's first/last chunk so it meets the PAUSE_S silence at zero,
+              # not mid-waveform (that jump otherwise sounds like a click / chopped word)
+
+
+def fade_edges(pcm: bytes, sr: int, fade_in: bool, fade_out: bool, ms: int = FADE_MS) -> bytes:
+    import numpy as np
+    n = min(int(sr * ms / 1000), len(pcm) // 2 // 2)  # //2 samples, //2 again so in+out don't overlap
+    if n <= 0 or not (fade_in or fade_out):
+        return pcm
+    arr = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+    if fade_in:
+        arr[:n] *= np.linspace(0.0, 1.0, n, dtype=np.float32)
+    if fade_out:
+        arr[-n:] *= np.linspace(1.0, 0.0, n, dtype=np.float32)
+    return arr.astype("<i2").tobytes()
+
+
 # ==========================================================================
 # Backends: each has .sr and .stream(text) -> yields float32 audio arrays
 # ==========================================================================
@@ -407,8 +424,15 @@ class Engine:
             while (job := inboxes[idx].get()) is not None:
                 text, out = job
                 try:
-                    for audio in w.stream(text):
-                        out.put(to_pcm16(audio))
+                    chunks = iter(w.stream(text))
+                    prev, is_first = next(chunks, None), True
+                    if prev is not None:
+                        prev = to_pcm16(prev)
+                    for nxt in chunks:
+                        out.put(fade_edges(prev, self.sr, fade_in=is_first, fade_out=False))
+                        prev, is_first = to_pcm16(nxt), False
+                    if prev is not None:
+                        out.put(fade_edges(prev, self.sr, fade_in=is_first, fade_out=True))
                 except Exception as e:
                     print(f"[tts] error on '{text[:40]}…': {e}", file=sys.stderr)
                 out.put(None)
